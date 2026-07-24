@@ -1,0 +1,1394 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Contact Sheet — Personal Gallery</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+
+<!-- Third-party archive parsers for ZIP & RAR support -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<!--
+  RAR support: node-unrar-js (previous attempt) only ships a Webpack/Node
+  build, not a real drop-in browser global, so window.unrar was never set
+  and extraction always failed with "still loading". libarchive.js is built
+  specifically to run standalone in the browser via a Web Worker + WASM, so
+  it actually works from a plain <script type="module"> + CDN, no bundler.
+-->
+<script type="module">
+  import { Archive } from 'https://cdn.jsdelivr.net/npm/libarchive.js@2.0.2/main.js';
+
+  // Browsers refuse `new Worker(url)` when url is cross-origin (a different
+  // domain than the page itself) — this is a hard restriction regardless of
+  // CORS headers on the target file. libarchive.js needs a Worker to run its
+  // WASM engine, so pointing Archive.init() straight at the jsdelivr CDN URL
+  // silently fails. Fix: fetch the worker's source ourselves (jsdelivr does
+  // send CORS headers for plain fetch/XHR, just not for Worker construction),
+  // wrap it in a Blob, and hand libarchive.js a same-origin blob: URL instead.
+  async function initArchiveWorker(){
+    try {
+      const workerSrcUrl = 'https://cdn.jsdelivr.net/npm/libarchive.js@2.0.2/dist/worker-bundle.js';
+      const resp = await fetch(workerSrcUrl);
+      if(!resp.ok) throw new Error('HTTP ' + resp.status + ' fetching worker bundle');
+      const code = await resp.text();
+      const blob = new Blob([code], { type: 'application/javascript' });
+      const blobUrl = URL.createObjectURL(blob);
+      Archive.init({ workerUrl: blobUrl });
+      window.__libarchiveReady = true;
+    } catch (err) {
+      console.error('Archive engine failed to initialize:', err);
+      window.__libarchiveInitError = err;
+    }
+  }
+  const archiveReadyPromise = initArchiveWorker();
+
+  function flattenExtracted(tree, prefix, out){
+    for(const key in tree){
+      const val = tree[key];
+      if(val instanceof File){
+        out.push(new File([val], prefix + key, { type: val.type }));
+      } else if(val && typeof val === 'object'){
+        flattenExtracted(val, prefix + key + '/', out);
+      }
+    }
+    return out;
+  }
+
+  window.__extractRarFile = async function(file){
+    await archiveReadyPromise;
+    if(window.__libarchiveInitError){
+      throw new Error('RAR engine unavailable: ' + window.__libarchiveInitError.message);
+    }
+    const archive = await Archive.open(file);
+    const tree = await archive.extractFiles();
+    return flattenExtracted(tree, '', []);
+  };
+</script>
+
+<style>
+  :root{
+    --bg:#1b1b1e;
+    --surface:#232326;
+    --surface-raised:#2c2c30;
+    --surface-hover:#333338;
+    --line:#3a3a3f;
+    --text:#ede9e2;
+    --text-dim:#9b9891;
+    --accent:#4fa9c9;
+    --accent-dim:#37788f;
+    --amber:#e3b23c;
+    --danger:#d9695a;
+    --danger-dim:#a84c41;
+  }
+  *{box-sizing:border-box;}
+  html,body{height:100%;}
+  body{
+    margin:0;
+    background:var(--bg);
+    color:var(--text);
+    font-family:'Inter',sans-serif;
+    overflow:hidden;
+  }
+  ::selection{background:var(--accent-dim); color:#fff;}
+
+  /* Sprocket strip */
+  .sprockets{
+    display:flex;
+    gap:6px;
+    padding:6px 16px;
+    background:#151517;
+    border-bottom:1px solid var(--line);
+    overflow:hidden;
+  }
+  .sprockets span{
+    width:10px;
+    height:7px;
+    border-radius:2px;
+    background:var(--amber);
+    opacity:0.55;
+    flex:none;
+  }
+
+  .app{
+    display:grid;
+    grid-template-columns:240px 1fr;
+    grid-template-rows:auto 1fr;
+    height:100vh;
+  }
+
+  header.topbar{
+    grid-column:1/3;
+    display:flex;
+    align-items:center;
+    gap:16px;
+    padding:14px 20px;
+    border-bottom:1px solid var(--line);
+    background:var(--surface);
+  }
+  .brand{
+    font-family:'Barlow Condensed',sans-serif;
+    font-weight:700;
+    font-size:22px;
+    letter-spacing:0.06em;
+    text-transform:uppercase;
+    color:var(--text);
+    white-space:nowrap;
+  }
+  .brand span{color:var(--accent);}
+  .search-wrap{
+    flex:1;
+    max-width:420px;
+    position:relative;
+  }
+  .search-wrap input{
+    width:100%;
+    background:var(--surface-raised);
+    border:1px solid var(--line);
+    color:var(--text);
+    padding:8px 12px 8px 32px;
+    border-radius:6px;
+    font-family:'Inter',sans-serif;
+    font-size:13.5px;
+  }
+  .search-wrap input:focus{outline:none; border-color:var(--accent);}
+  .search-wrap::before{
+    content:"⌕";
+    position:absolute;
+    left:10px; top:50%;
+    transform:translateY(-50%);
+    color:var(--text-dim);
+    font-size:15px;
+  }
+  .topbar-spacer{flex:1;}
+  .btn{
+    font-family:'Inter',sans-serif;
+    font-weight:500;
+    font-size:13px;
+    border:1px solid var(--line);
+    background:var(--surface-raised);
+    color:var(--text);
+    padding:8px 14px;
+    border-radius:6px;
+    cursor:pointer;
+    white-space:nowrap;
+    transition:background .12s, border-color .12s;
+  }
+  .btn:hover{background:var(--surface-hover); border-color:#4a4a50;}
+  .btn.primary{
+    background:var(--accent);
+    border-color:var(--accent);
+    color:#0f2830;
+    font-weight:600;
+  }
+  .btn.primary:hover{background:#5fb6d3;}
+  .btn.danger{color:var(--danger);}
+  .btn.danger:hover{background:rgba(217,105,90,0.12); border-color:var(--danger-dim);}
+  .btn.small{padding:5px 10px; font-size:12px;}
+
+  nav.sidebar{
+    border-right:1px solid var(--line);
+    background:var(--surface);
+    display:flex;
+    flex-direction:column;
+    overflow-y:auto;
+    padding:14px 10px;
+  }
+  .sidebar-label{
+    font-family:'IBM Plex Mono',monospace;
+    font-size:10.5px;
+    letter-spacing:0.08em;
+    text-transform:uppercase;
+    color:var(--text-dim);
+    padding:6px 10px 8px;
+  }
+  .folder-item{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:8px;
+    padding:9px 10px;
+    border-radius:6px;
+    cursor:pointer;
+    font-size:14px;
+    color:var(--text-dim);
+    margin-bottom:2px;
+  }
+  .folder-item:hover{background:var(--surface-hover); color:var(--text);}
+  .folder-item.active{background:var(--surface-raised); color:var(--text); border-left:3px solid var(--accent); padding-left:7px;}
+  .folder-name{
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+    font-family:'Barlow Condensed', sans-serif;
+    font-weight:600;
+    letter-spacing:0.02em;
+    font-size:15.5px;
+  }
+  .folder-count{
+    font-family:'IBM Plex Mono',monospace;
+    font-size:11px;
+    color:var(--text-dim);
+    flex:none;
+  }
+  .folder-actions{display:none; gap:4px; flex:none;}
+  .folder-item:hover .folder-actions{display:flex;}
+  .icon-btn{
+    background:none; border:none; color:var(--text-dim); cursor:pointer;
+    font-size:13px; padding:2px 4px; border-radius:4px;
+  }
+  .icon-btn:hover{color:var(--text); background:var(--surface-hover);}
+  .new-folder-row{
+    display:flex; gap:6px; padding:8px 6px 4px;
+  }
+  .new-folder-row input{
+    flex:1; background:var(--bg); border:1px solid var(--line); color:var(--text);
+    border-radius:5px; padding:6px 8px; font-size:13px; font-family:'Inter',sans-serif;
+  }
+  .new-folder-row input:focus{outline:none; border-color:var(--accent);}
+
+  main.content{
+    overflow-y:auto;
+    position:relative;
+    display:flex;
+    flex-direction:column;
+  }
+  .content-header{
+    display:flex; align-items:baseline; gap:12px;
+    padding:20px 24px 4px;
+  }
+  .content-header h1{
+    font-family:'Barlow Condensed',sans-serif;
+    font-weight:700;
+    font-size:28px;
+    letter-spacing:0.02em;
+    text-transform:uppercase;
+    margin:0;
+  }
+  .content-header .meta{
+    font-family:'IBM Plex Mono',monospace;
+    font-size:12px;
+    color:var(--text-dim);
+  }
+
+  .dropzone{
+    margin:16px 24px 0;
+    border:1.5px dashed var(--line);
+    border-radius:10px;
+    padding:22px;
+    text-align:center;
+    color:var(--text-dim);
+    font-size:13px;
+    transition:border-color .15s, background .15s, color .15s;
+  }
+  .dropzone.drag-over{
+    border-color:var(--accent);
+    background:rgba(79,169,201,0.08);
+    color:var(--text);
+  }
+  .dropzone b{color:var(--accent); font-weight:600;}
+
+  .grid-wrap{padding:18px 24px 40px; flex:1;}
+  .grid{
+    display:grid;
+    grid-template-columns:repeat(auto-fill, minmax(160px, 1fr));
+    gap:16px;
+  }
+  .frame{
+    background:#141416;
+    border:1px solid var(--line);
+    border-radius:4px;
+    padding:6px 6px 0;
+    cursor:pointer;
+    position:relative;
+    transition:transform .1s, border-color .1s;
+  }
+  .frame:hover{border-color:var(--accent); transform:translateY(-2px);}
+  .frame .perf-row{display:flex; justify-content:space-between; padding:0 2px 5px;}
+  .frame .perf-row span{width:6px; height:4px; border-radius:1px; background:var(--amber); opacity:0.4;}
+  .frame .thumb-box{
+    aspect-ratio:1;
+    background:var(--surface-raised);
+    border-radius:2px;
+    overflow:hidden;
+    display:flex; align-items:center; justify-content:center;
+  }
+  .frame img, .frame video{width:100%; height:100%; object-fit:cover; display:block;}
+  .thumb-box{position:relative;}
+  .badge-icon{
+    position:absolute; top:5px; right:5px; width:24px; height:24px; border-radius:50%;
+    background:rgba(14,14,16,0.78); border:1px solid var(--line);
+    display:flex; align-items:center; justify-content:center;
+    font-size:13px; line-height:1;
+  }
+  .play-badge{
+    position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+    font-size:22px; color:#fff; background:rgba(0,0,0,0.25); pointer-events:none;
+  }
+  .audio-thumb, .file-thumb{
+    width:100%; height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:6px; color:var(--accent);
+  }
+  .audio-thumb .glyph{font-size:30px;}
+  .file-thumb .glyph{
+    font-family:'IBM Plex Mono',monospace; font-size:13px; font-weight:600;
+    border:1.5px solid var(--accent); border-radius:4px; padding:4px 8px; color:var(--accent);
+  }
+  .frame .cap{
+    padding:6px 2px 8px;
+    font-family:'IBM Plex Mono',monospace;
+    font-size:10.5px;
+    color:var(--text-dim);
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  }
+
+  .empty-state{
+    margin:60px auto; text-align:center; color:var(--text-dim); max-width:320px;
+  }
+  .empty-state .big{font-family:'Barlow Condensed',sans-serif; font-size:22px; color:var(--text); text-transform:uppercase; letter-spacing:0.03em; margin-bottom:6px;}
+
+  /* Lightbox */
+  .lightbox-overlay{
+    position:fixed; inset:0; background:rgba(10,10,11,0.92);
+    display:none; align-items:center; justify-content:center; z-index:100;
+    padding:30px;
+  }
+  .lightbox-overlay.open{display:flex;}
+  .lightbox{
+    background:var(--surface);
+    border:1px solid var(--line);
+    border-radius:10px;
+    max-width:920px; width:100%; max-height:90vh;
+    display:flex; overflow:hidden;
+    position:relative;
+  }
+  .lightbox .img-side{
+    flex:1.4; background:#0e0e10; display:flex; align-items:center; justify-content:center; min-width:0;
+  }
+  .lightbox .img-side img, .lightbox .img-side video{max-width:100%; max-height:88vh; object-fit:contain;}
+  .audio-player-wrap{display:flex; flex-direction:column; align-items:center; gap:18px; padding:30px;}
+  .audio-player-wrap .glyph{font-size:60px; color:var(--accent);}
+  .file-preview{display:flex; flex-direction:column; align-items:center; gap:14px; padding:30px; text-align:center; color:var(--text-dim);}
+  .file-preview .glyph{
+    font-family:'IBM Plex Mono',monospace; font-size:16px; font-weight:600;
+    border:2px solid var(--accent); border-radius:6px; padding:10px 16px; color:var(--accent);
+  }
+  .lightbox .info-side{
+    flex:1; padding:20px; display:flex; flex-direction:column; gap:14px; min-width:260px; overflow-y:auto;
+  }
+  .lightbox .info-side label{
+    font-family:'IBM Plex Mono',monospace; font-size:10.5px; text-transform:uppercase;
+    letter-spacing:0.06em; color:var(--text-dim); display:block; margin-bottom:5px;
+  }
+  .lightbox .info-side input, .lightbox .info-side select{
+    width:100%; background:var(--surface-raised); border:1px solid var(--line); color:var(--text);
+    padding:8px 10px; border-radius:6px; font-family:'Inter',sans-serif; font-size:13.5px;
+  }
+  .lightbox .info-side input:focus, .lightbox .info-side select:focus{outline:none; border-color:var(--accent);}
+  .lightbox-close{
+    position:absolute; top:14px; right:14px; background:var(--surface-raised); border:1px solid var(--line);
+    color:var(--text); width:30px; height:30px; border-radius:50%; cursor:pointer; font-size:15px; z-index:2;
+  }
+  .lightbox-close:hover{background:var(--surface-hover);}
+  .lb-actions{display:flex; gap:8px; margin-top:auto;}
+
+  .toast{
+    position:fixed; bottom:22px; left:50%; transform:translateX(-50%);
+    background:var(--surface-raised); border:1px solid var(--line); color:var(--text);
+    padding:10px 18px; border-radius:7px; font-size:13px; z-index:200;
+    opacity:0; pointer-events:none; transition:opacity .2s, transform .2s;
+  }
+  .toast.show{opacity:1; transform:translateX(-50%) translateY(-6px);}
+
+  /* Duplicate resolution modal */
+  .modal-overlay{
+    position:fixed; inset:0; background:rgba(10,10,11,0.85);
+    display:none; align-items:center; justify-content:center; z-index:150;
+    padding:20px;
+  }
+  .modal-overlay.open{display:flex;}
+  .modal-box{
+    background:var(--surface); border:1px solid var(--line); border-radius:10px;
+    max-width:380px; width:100%; padding:20px;
+  }
+  .modal-title{
+    font-family:'Barlow Condensed',sans-serif; font-weight:700; font-size:18px;
+    text-transform:uppercase; letter-spacing:0.03em; margin-bottom:8px; color:var(--text);
+  }
+  .modal-msg{ font-size:13.5px; color:var(--text-dim); margin-bottom:14px; line-height:1.4; word-break:break-word; }
+  .modal-check{
+    display:flex; align-items:center; gap:8px; font-size:12.5px; color:var(--text-dim);
+    margin-bottom:16px; cursor:pointer;
+  }
+  .modal-actions{ display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end; }
+  .copy-row{ display:flex; gap:8px; }
+  .copy-row select{ flex:1; }
+
+  input[type=file]{display:none;}
+
+  @media (max-width: 720px){
+    .app{grid-template-columns:1fr;}
+    nav.sidebar{
+      position:fixed; left:0; top:57px; bottom:0; width:220px; z-index:50;
+      transform:translateX(-100%); transition:transform .18s;
+    }
+    nav.sidebar.open{transform:translateX(0);}
+    .lightbox{flex-direction:column;}
+    .lightbox .img-side{min-height:220px;}
+  }
+</style>
+</head>
+<body>
+
+<div class="app">
+  <header class="topbar">
+    <button class="btn small" id="menuToggle" style="display:none;">☰</button>
+    <div class="brand">Contact <span>Sheet</span></div>
+    <div class="search-wrap">
+      <input type="text" id="searchInput" placeholder="Search by name or tag…">
+    </div>
+    <div class="topbar-spacer"></div>
+    <button class="btn primary" id="addPhotosBtn">+ Add files</button>
+    <input type="file" id="fileInput" multiple accept="*/*">
+  </header>
+
+  <nav class="sidebar" id="sidebar">
+    <div class="sidebar-label">Folders</div>
+    <div id="folderList"></div>
+    <div class="new-folder-row">
+      <input type="text" id="newFolderInput" placeholder="New folder name">
+      <button class="btn small" id="newFolderBtn">Add</button>
+    </div>
+  </nav>
+
+  <main class="content">
+    <div class="sprockets" id="topSprockets"></div>
+    <div class="content-header">
+      <h1 id="currentFolderName">Loading…</h1>
+      <span class="meta" id="currentFolderMeta"></span>
+    </div>
+    <div class="dropzone" id="dropzone">
+      Drag any file or archive here (ZIP, RAR, photos, video, audio) or <b>click Add files</b> above.
+    </div>
+    <div class="grid-wrap">
+      <div class="grid" id="grid"></div>
+      <div class="empty-state" id="emptyState" style="display:none;">
+        <div class="big">Nothing here yet</div>
+        <div>Drop some images in, or add your first folder from the sidebar.</div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<div class="lightbox-overlay" id="lightboxOverlay">
+  <div class="lightbox">
+    <button class="lightbox-close" id="lightboxClose">✕</button>
+    <div class="img-side" id="lightboxMedia"></div>
+    <div class="info-side">
+      <div>
+        <label>Name</label>
+        <input type="text" id="lbName">
+      </div>
+      <div>
+        <label>Tags (comma separated)</label>
+        <input type="text" id="lbTags" placeholder="e.g. beach, family, 2025">
+      </div>
+      <div>
+        <label>Folder</label>
+        <select id="lbFolder"></select>
+      </div>
+      <div>
+        <label>Badge icon</label>
+        <select id="lbBadgePreset">
+          <option value="">None</option>
+          <option value="🦇">🦇 Bat</option>
+          <option value="⭐">⭐ Super / star</option>
+          <option value="🕷️">🕷️ Spider</option>
+          <option value="🦸">🦸 Hero (general)</option>
+          <option value="🐱">🐱 Cat</option>
+          <option value="🐶">🐶 Dog</option>
+          <option value="🔥">🔥 Fire</option>
+          <option value="❤️">❤️ Heart</option>
+          <option value="__custom">Custom emoji…</option>
+        </select>
+        <input type="text" id="lbBadgeCustom" placeholder="Paste any emoji" style="margin-top:6px; display:none;">
+      </div>
+      <div>
+        <label>Copy to another folder</label>
+        <div class="copy-row">
+          <select id="lbCopyFolder"></select>
+          <button class="btn small" id="lbCopyBtn">Copy</button>
+        </div>
+      </div>
+      <div class="meta" id="lbMeta" style="font-family:'IBM Plex Mono',monospace; font-size:11px; color:var(--text-dim);"></div>
+      <div class="lb-actions">
+        <button class="btn" id="lbDownload">Download</button>
+        <button class="btn" id="lbSave">Save changes</button>
+        <button class="btn danger" id="lbDelete">Delete file</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="dupeModalOverlay">
+  <div class="modal-box">
+    <div class="modal-title">Duplicate file</div>
+    <div class="modal-msg" id="dupeModalMsg"></div>
+    <label class="modal-check"><input type="checkbox" id="dupeApplyAll"> Do this for all remaining duplicates in this upload</label>
+    <div class="modal-actions">
+      <button class="btn small" id="dupeSkipBtn">Skip it</button>
+      <button class="btn small" id="dupeBothBtn">Keep both</button>
+      <button class="btn small primary" id="dupeReplaceBtn">Replace existing</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(function(){
+  "use strict";
+
+  const UNSORTED_ID = "unsorted";
+  const ALL_ID = "__all__";
+  const DB_NAME = "contactSheetDB";
+  const DB_VERSION = 2;
+
+  let db = null;
+  let folders = [];
+  let currentFolderId = ALL_ID;
+  let imageCache = {};
+  let currentGridImages = [];
+  let activeObjectUrls = [];
+  let currentActiveFileId = null;
+
+  // Global handler for duplicate dialog UI
+  let dupeResolver = null;
+
+  // ---------- Storage layer ----------
+  // Some environments (sandboxed previews, certain private-browsing modes,
+  // strict storage-partitioning contexts) block or throw on indexedDB.open.
+  // Rather than let the whole app die in that case, fall back to a plain
+  // in-memory store so uploading/organizing still works for the session —
+  // it just won't survive a page reload. useMemoryFallback flips this on.
+  let useMemoryFallback = false;
+  const memDB = { folders: [], files: [], blobs: [] };
+
+  function memGetAll(storeName){
+    return memDB[storeName].slice();
+  }
+  function memGetAllByIndex(storeName, indexName, value){
+    return memDB[storeName].filter(r => r[indexName] === value);
+  }
+  function memGet(storeName, key){
+    return memDB[storeName].find(r => r.id === key) || null;
+  }
+  function memPut(storeName, value){
+    const arr = memDB[storeName];
+    const idx = arr.findIndex(r => r.id === value.id);
+    if(idx >= 0) arr[idx] = value; else arr.push(value);
+    return true;
+  }
+  function memDelete(storeName, key){
+    const arr = memDB[storeName];
+    const idx = arr.findIndex(r => r.id === key);
+    if(idx >= 0) arr.splice(idx, 1);
+    return true;
+  }
+
+  // ---------- IndexedDB layer ----------
+  function openDB(){
+    return new Promise((resolve, reject)=>{
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = (e)=>{
+        const _db = e.target.result;
+        const transaction = e.target.transaction;
+        if(!_db.objectStoreNames.contains('folders')){
+          _db.createObjectStore('folders', {keyPath:'id'});
+        }
+        let filesStore;
+        if(!_db.objectStoreNames.contains('files')){
+          filesStore = _db.createObjectStore('files', {keyPath:'id'});
+          filesStore.createIndex('folderId', 'folderId', {unique:false});
+        } else {
+          filesStore = transaction.objectStore('files');
+        }
+        if(!_db.objectStoreNames.contains('blobs')){
+          _db.createObjectStore('blobs', {keyPath:'id'});
+        }
+        if(e.oldVersion < 2){
+          const blobsStore = transaction.objectStore('blobs');
+          const cursorReq = filesStore.openCursor();
+          cursorReq.onsuccess = (ev)=>{
+            const cursor = ev.target.result;
+            if(!cursor) return;
+            const record = cursor.value;
+            if(record.blob && !record.blobId){
+              const blobId = uid();
+              blobsStore.put({id: blobId, data: record.blob, refCount: 1});
+              delete record.blob;
+              record.blobId = blobId;
+              cursor.update(record);
+            }
+            cursor.continue();
+          };
+        }
+      };
+      req.onsuccess = (e)=> resolve(e.target.result);
+      req.onerror = (e)=> reject(e.target.error);
+    });
+  }
+
+  function tx(storeName, mode){
+    return db.transaction(storeName, mode).objectStore(storeName);
+  }
+
+  function dbGetAll(storeName){
+    if(useMemoryFallback) return Promise.resolve(memGetAll(storeName));
+    return new Promise((resolve, reject)=>{
+      const req = tx(storeName, 'readonly').getAll();
+      req.onsuccess = ()=> resolve(req.result || []);
+      req.onerror = ()=> reject(req.error);
+    });
+  }
+
+  function dbGetAllByIndex(storeName, indexName, value){
+    if(useMemoryFallback) return Promise.resolve(memGetAllByIndex(storeName, indexName, value));
+    return new Promise((resolve, reject)=>{
+      const req = tx(storeName, 'readonly').index(indexName).getAll(value);
+      req.onsuccess = ()=> resolve(req.result || []);
+      req.onerror = ()=> reject(req.error);
+    });
+  }
+
+  function dbGet(storeName, key){
+    if(useMemoryFallback) return Promise.resolve(memGet(storeName, key));
+    return new Promise((resolve, reject)=>{
+      const req = tx(storeName, 'readonly').get(key);
+      req.onsuccess = ()=> resolve(req.result || null);
+      req.onerror = ()=> reject(req.error);
+    });
+  }
+
+  function dbPut(storeName, value){
+    if(useMemoryFallback) return Promise.resolve(memPut(storeName, value));
+    return new Promise((resolve, reject)=>{
+      const req = tx(storeName, 'readwrite').put(value);
+      req.onsuccess = ()=> resolve(true);
+      req.onerror = ()=> reject(req.error);
+    });
+  }
+
+  function dbDelete(storeName, key){
+    if(useMemoryFallback) return Promise.resolve(memDelete(storeName, key));
+    return new Promise((resolve, reject)=>{
+      const req = tx(storeName, 'readwrite').delete(key);
+      req.onsuccess = ()=> resolve(true);
+      req.onerror = ()=> reject(req.error);
+    });
+  }
+
+  // Blob handling & refcounting
+  async function saveBlob(blob){
+    const id = uid();
+    await dbPut('blobs', {id, data: blob, refCount: 1});
+    return id;
+  }
+
+  async function retainBlob(blobId){
+    if(!blobId) return;
+    const rec = await dbGet('blobs', blobId);
+    if(!rec) return;
+    rec.refCount = (rec.refCount || 1) + 1;
+    await dbPut('blobs', rec);
+  }
+
+  async function releaseBlob(blobId){
+    if(!blobId) return;
+    const rec = await dbGet('blobs', blobId);
+    if(!rec) return;
+    rec.refCount = (rec.refCount || 1) - 1;
+    if(rec.refCount <= 0){
+      await dbDelete('blobs', blobId);
+    } else {
+      await dbPut('blobs', rec);
+    }
+  }
+
+  async function loadBlobData(blobId){
+    const rec = await dbGet('blobs', blobId);
+    return rec ? rec.data : null;
+  }
+
+  async function hydrateThumbs(items){
+    await Promise.all(items.map(async (it)=>{
+      if(it.thumb) return;
+      if(it.thumbId){
+        it.thumb = await loadBlobData(it.thumbId);
+      } else if(it.blobId && (it.category === 'image' || it.category === 'gif' || it.category === 'video')){
+        it.blob = await loadBlobData(it.blobId);
+        it.thumb = it.blob;
+      }
+    }));
+    return items;
+  }
+
+  function toast(msg){
+    const t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(t._timer);
+    t._timer = setTimeout(()=>t.classList.remove('show'), 2600);
+  }
+
+  function uid(){
+    return Date.now().toString(36) + Math.random().toString(36).slice(2,8);
+  }
+
+  function renderSprockets(){
+    const el = document.getElementById('topSprockets');
+    el.innerHTML = '';
+    const count = Math.floor(window.innerWidth / 16);
+    for(let i=0;i<count;i++){
+      const s = document.createElement('span');
+      el.appendChild(s);
+    }
+  }
+
+  function categorize(file){
+    const type = file.type || '';
+    if(type === 'image/gif') return 'gif';
+    if(type.startsWith('image/')) return 'image';
+    if(type.startsWith('video/')) return 'video';
+    if(type.startsWith('audio/')) return 'audio';
+
+    const ext = (file.name.match(/\.([a-zA-Z0-9]+)$/) || [,''])[1].toLowerCase();
+    const videoExts = ['mp4','mov','m4v','webm','mkv','avi'];
+    const imageExts = ['jpg','jpeg','png','webp','bmp','heic','heif'];
+    const audioExts = ['mp3','wav','m4a','aac','flac','ogg'];
+    if(ext === 'gif') return 'gif';
+    if(videoExts.includes(ext)) return 'video';
+    if(imageExts.includes(ext)) return 'image';
+    if(audioExts.includes(ext)) return 'audio';
+    return 'file';
+  }
+
+  function extOf(name){
+    const m = (name||'').match(/\.([a-zA-Z0-9]+)$/);
+    return m ? m[1].toUpperCase() : 'FILE';
+  }
+
+  const BADGE_KEYWORDS = [
+    {re:/batman|bat-?man|bruce ?wayne|dark ?knight/i, icon:'🦇'},
+    {re:/superman|supergirl|super-?girl|man of steel|kryptonian/i, icon:'⭐'},
+    {re:/spider-?man|spidey/i, icon:'🕷️'},
+    {re:/wonder ?woman/i, icon:'🌟'},
+    {re:/\b(hero|superhero|avenger)\b/i, icon:'🦸'},
+    {re:/\bcat\b|kitten/i, icon:'🐱'},
+    {re:/\bdog\b|puppy/i, icon:'🐶'},
+  ];
+
+  function suggestBadge(name, tags){
+    const text = [name, ...(tags||[])].join(' ');
+    for(const k of BADGE_KEYWORDS){
+      if(k.re.test(text)) return k.icon;
+    }
+    return null;
+  }
+
+  function escapeHtml(s){
+    return (s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  function revokeAllObjectUrls(){
+    activeObjectUrls.forEach(u => URL.revokeObjectURL(u));
+    activeObjectUrls = [];
+  }
+
+  function urlFor(blob){
+    if (!blob) return '';
+    const u = URL.createObjectURL(blob);
+    activeObjectUrls.push(u);
+    return u;
+  }
+
+  // ---------- ARCHIVE PROCESSING (ZIP & RAR) ----------
+  async function processArchiveFile(file) {
+    const ext = file.name.split('.').pop().toLowerCase();
+    const extractedFiles = [];
+
+    if (ext === 'zip') {
+      try {
+        const zip = await JSZip.loadAsync(file);
+        for (const filename of Object.keys(zip.files)) {
+          const zipEntry = zip.files[filename];
+          if (zipEntry.dir) continue;
+          
+          const blob = await zipEntry.async('blob');
+          const cleanName = filename.split('/').pop();
+          if (!cleanName || cleanName.startsWith('.')) continue; // skip hidden system files
+          
+          extractedFiles.push(new File([blob], cleanName, { type: blob.type }));
+        }
+      } catch (err) {
+        console.error('ZIP extraction error:', err);
+        toast('Failed to unpack ZIP archive');
+      }
+    } else if (ext === 'rar') {
+      try {
+        if (typeof window.__extractRarFile !== 'function') {
+          toast('RAR engine failed to load on this page.');
+          return [];
+        }
+        const files = await window.__extractRarFile(file);
+        for (const f of files) {
+          const cleanName = f.name.split('/').pop();
+          if (!cleanName || cleanName.startsWith('.')) continue;
+          extractedFiles.push(f);
+        }
+      } catch (err) {
+        console.error('RAR extraction error:', err);
+        toast('Failed to unpack RAR archive: ' + (err && err.message ? err.message : 'unknown error'));
+      }
+    }
+
+    return extractedFiles;
+  }
+
+  // ---------- INITIALIZATION ----------
+  async function init(){
+    renderSprockets();
+    window.addEventListener('resize', renderSprockets);
+
+    // Wire up buttons/drag-drop first, unconditionally — so the UI is
+    // interactive even if storage init below fails for any reason.
+    setupEventListeners();
+
+    if(!('indexedDB' in window)){
+      useMemoryFallback = true;
+      toast('Persistent storage isn\'t available here — using temporary in-session storage instead.');
+    } else {
+      try{
+        db = await openDB();
+      }catch(e){
+        console.error('IndexedDB failed to open, falling back to in-memory storage', e);
+        useMemoryFallback = true;
+        toast('Persistent storage isn\'t available here — using temporary in-session storage instead.');
+      }
+    }
+
+    try{
+      folders = await dbGetAll('folders');
+      if(!folders || !folders.length){
+        const def = {id: UNSORTED_ID, name:'Unsorted', createdAt: Date.now()};
+        folders = [def];
+        await dbPut('folders', def);
+      }
+      renderFolderList();
+      await selectFolder(ALL_ID);
+    }catch(e){
+      console.error('Failed to load initial data', e);
+      toast('Could not load your gallery — check the console for details.');
+    }
+  }
+
+  function renderFolderList(){
+    const list = document.getElementById('folderList');
+    list.innerHTML = '';
+
+    const allItem = makeFolderItem({id: ALL_ID, name:'All Files'}, true);
+    list.appendChild(allItem);
+
+    folders.forEach(f => {
+      list.appendChild(makeFolderItem(f, f.id === UNSORTED_ID));
+    });
+
+    const sel = document.getElementById('lbFolder');
+    sel.innerHTML = folders.map(f => `<option value="${f.id}">${escapeHtml(f.name)}</option>`).join('');
+
+    const copySel = document.getElementById('lbCopyFolder');
+    copySel.innerHTML = folders.map(f => `<option value="${f.id}">${escapeHtml(f.name)}</option>`).join('');
+  }
+
+  function makeFolderItem(f, noDelete){
+    const div = document.createElement('div');
+    div.className = 'folder-item' + (f.id === currentFolderId ? ' active' : '');
+    div.dataset.id = f.id;
+
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'folder-name';
+    nameSpan.textContent = f.name;
+
+    const right = document.createElement('div');
+    right.style.display = 'flex';
+    right.style.alignItems = 'center';
+    right.style.gap = '4px';
+
+    const countSpan = document.createElement('span');
+    countSpan.className = 'folder-count';
+    countSpan.textContent = '';
+    right.appendChild(countSpan);
+
+    if(f.id !== ALL_ID){
+      const actions = document.createElement('div');
+      actions.className = 'folder-actions';
+      const renameBtn = document.createElement('button');
+      renameBtn.className = 'icon-btn';
+      renameBtn.textContent = '✎';
+      renameBtn.title = 'Rename';
+      renameBtn.onclick = (e)=>{ e.stopPropagation(); renameFolder(f.id); };
+      actions.appendChild(renameBtn);
+      if(!noDelete){
+        const delBtn = document.createElement('button');
+        delBtn.className = 'icon-btn';
+        delBtn.textContent = '🗑';
+        delBtn.title = 'Delete folder';
+        delBtn.onclick = (e)=>{ e.stopPropagation(); deleteFolder(f.id); };
+        actions.appendChild(delBtn);
+      }
+      right.appendChild(actions);
+    }
+
+    div.appendChild(nameSpan);
+    div.appendChild(right);
+    div.onclick = ()=> selectFolder(f.id);
+
+    folderCount(f.id).then(c => countSpan.textContent = c);
+
+    return div;
+  }
+
+  async function folderCount(id){
+    if(id === ALL_ID){
+      const all = await dbGetAll('files');
+      return all.length;
+    }
+    const items = await dbGetAllByIndex('files', 'folderId', id);
+    return items.length;
+  }
+
+  async function selectFolder(id){
+    currentFolderId = id;
+    renderFolderList();
+    document.getElementById('sidebar').classList.remove('open');
+    await loadGrid();
+  }
+
+  async function loadGrid(){
+    const grid = document.getElementById('grid');
+    grid.innerHTML = '<div class="meta" style="padding:20px; font-family:\'IBM Plex Mono\',monospace; color:var(--text-dim);">Loading…</div>';
+    revokeAllObjectUrls();
+
+    let items = [];
+    if(currentFolderId === ALL_ID){
+      items = await dbGetAll('files');
+      document.getElementById('currentFolderName').textContent = 'All Files';
+    } else {
+      items = await dbGetAllByIndex('files', 'folderId', currentFolderId);
+      const f = folders.find(x=>x.id===currentFolderId);
+      document.getElementById('currentFolderName').textContent = f ? f.name : 'Folder';
+    }
+
+    items.sort((a,b)=> b.createdAt - a.createdAt);
+    await hydrateThumbs(items);
+    items.forEach(it => imageCache[it.id] = it);
+    currentGridImages = items;
+    document.getElementById('currentFolderMeta').textContent =
+      items.length ? `${items.length} item${items.length===1?'':'s'}` : '';
+
+    renderGrid(items);
+  }
+
+  function renderGrid(items){
+    const q = document.getElementById('searchInput').value.trim().toLowerCase();
+    const filtered = q ? items.filter(it => {
+      const nameMatch = it.name.toLowerCase().includes(q);
+      const tagMatch = (it.tags||[]).some(t => t.toLowerCase().includes(q));
+      return nameMatch || tagMatch;
+    }) : items;
+
+    const grid = document.getElementById('grid');
+    const empty = document.getElementById('emptyState');
+    grid.innerHTML = '';
+
+    if(!filtered.length){
+      empty.style.display = 'block';
+      empty.querySelector('.big').textContent = q ? 'No matches' : 'Nothing here yet';
+      empty.querySelector('div:last-child').textContent = q
+        ? 'Try a different search term.'
+        : 'Drop some files in, or add your first folder from the sidebar.';
+      return;
+    }
+    empty.style.display = 'none';
+
+    filtered.forEach(it => {
+      const frame = document.createElement('div');
+      frame.className = 'frame';
+      const cat = it.category || 'image';
+      let thumbHtml;
+      if(cat === 'image' || cat === 'gif'){
+        const url = urlFor(it.thumb || it.blob);
+        thumbHtml = `<img src="${url}" alt="${escapeHtml(it.name)}" loading="lazy">`;
+      } else if(cat === 'video'){
+        if(it.thumb){
+          const url = urlFor(it.thumb);
+          thumbHtml = `<img src="${url}" alt="${escapeHtml(it.name)}" loading="lazy"><div class="play-badge">▶</div>`;
+        } else {
+          thumbHtml = `<div class="file-thumb"><span class="glyph">▶</span></div><div class="play-badge">▶</div>`;
+        }
+      } else if(cat === 'audio'){
+        thumbHtml = `<div class="audio-thumb"><span class="glyph">♪</span></div>`;
+      } else {
+        thumbHtml = `<div class="file-thumb"><span class="glyph">${extOf(it.name)}</span></div>`;
+      }
+
+      const badgeHtml = it.badge ? `<div class="badge-icon">${it.badge}</div>` : '';
+
+      frame.innerHTML = `
+        <div class="perf-row"><span></span><span></span></div>
+        <div class="thumb-box">${thumbHtml}${badgeHtml}</div>
+        <div class="cap" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</div>
+      `;
+      frame.onclick = () => openLightbox(it.id);
+      grid.appendChild(frame);
+    });
+  }
+
+  // ---------- LIGHTBOX ----------
+  async function openLightbox(id){
+    let fileRec = imageCache[id];
+    if(!fileRec) return;
+
+    if(!fileRec.blob && fileRec.blobId){
+      fileRec.blob = await loadBlobData(fileRec.blobId);
+    }
+
+    currentActiveFileId = id;
+    const overlay = document.getElementById('lightboxOverlay');
+    const mediaContainer = document.getElementById('lightboxMedia');
+    mediaContainer.innerHTML = '';
+
+    const cat = fileRec.category || 'image';
+    const mediaUrl = urlFor(fileRec.blob);
+
+    if(cat === 'image' || cat === 'gif'){
+      const img = document.createElement('img');
+      img.src = mediaUrl;
+      mediaContainer.appendChild(img);
+    } else if(cat === 'video'){
+      const video = document.createElement('video');
+      video.src = mediaUrl;
+      video.controls = true;
+      video.autoplay = true;
+      mediaContainer.appendChild(video);
+    } else if(cat === 'audio'){
+      const wrap = document.createElement('div');
+      wrap.className = 'audio-player-wrap';
+      wrap.innerHTML = `<div class="glyph">♪</div>`;
+      const audio = document.createElement('audio');
+      audio.src = mediaUrl;
+      audio.controls = true;
+      audio.autoplay = true;
+      wrap.appendChild(audio);
+      mediaContainer.appendChild(wrap);
+    } else {
+      const wrap = document.createElement('div');
+      wrap.className = 'file-preview';
+      wrap.innerHTML = `<div class="glyph">${extOf(fileRec.name)}</div><div>${escapeHtml(fileRec.name)}</div>`;
+      mediaContainer.appendChild(wrap);
+    }
+
+    document.getElementById('lbName').value = fileRec.name;
+    document.getElementById('lbTags').value = (fileRec.tags || []).join(', ');
+    document.getElementById('lbFolder').value = fileRec.folderId || UNSORTED_ID;
+
+    // Preset / Custom Badge initialization
+    const presetSel = document.getElementById('lbBadgePreset');
+    const customInp = document.getElementById('lbBadgeCustom');
+    const existingBadge = fileRec.badge || '';
+
+    const options = Array.from(presetSel.options).map(o => o.value);
+    if(options.includes(existingBadge)){
+      presetSel.value = existingBadge;
+      customInp.style.display = 'none';
+      customInp.value = '';
+    } else if(existingBadge) {
+      presetSel.value = '__custom';
+      customInp.style.display = 'block';
+      customInp.value = existingBadge;
+    } else {
+      presetSel.value = '';
+      customInp.style.display = 'none';
+      customInp.value = '';
+    }
+
+    const kbSize = fileRec.size ? (fileRec.size / 1024).toFixed(1) + ' KB' : 'Unknown size';
+    document.getElementById('lbMeta').textContent = `Size: ${kbSize} • Added: ${new Date(fileRec.createdAt).toLocaleDateString()}`;
+
+    overlay.classList.add('open');
+  }
+
+  function closeLightbox(){
+    document.getElementById('lightboxOverlay').classList.remove('open');
+    document.getElementById('lightboxMedia').innerHTML = '';
+    currentActiveFileId = null;
+  }
+
+  async function saveLightboxChanges(){
+    if(!currentActiveFileId) return;
+    const fileRec = imageCache[currentActiveFileId];
+    if(!fileRec) return;
+
+    fileRec.name = document.getElementById('lbName').value.trim() || fileRec.name;
+    fileRec.tags = document.getElementById('lbTags').value.split(',').map(s=>s.trim()).filter(Boolean);
+    fileRec.folderId = document.getElementById('lbFolder').value;
+
+    const presetSel = document.getElementById('lbBadgePreset').value;
+    if(presetSel === '__custom'){
+      fileRec.badge = document.getElementById('lbBadgeCustom').value.trim();
+    } else {
+      fileRec.badge = presetSel;
+    }
+
+    await dbPut('files', fileRec);
+    toast('Saved changes');
+    closeLightbox();
+    await selectFolder(currentFolderId);
+  }
+
+  async function deleteLightboxFile(){
+    if(!currentActiveFileId) return;
+    const fileRec = imageCache[currentActiveFileId];
+    if(!fileRec) return;
+
+    if(confirm(`Delete "${fileRec.name}" permanently?`)){
+      await dbDelete('files', fileRec.id);
+      await releaseBlob(fileRec.blobId);
+      if(fileRec.thumbId) await releaseBlob(fileRec.thumbId);
+      delete imageCache[currentActiveFileId];
+      toast('File deleted');
+      closeLightbox();
+      await selectFolder(currentFolderId);
+    }
+  }
+
+  async function copyFileToFolder(){
+    if(!currentActiveFileId) return;
+    const fileRec = imageCache[currentActiveFileId];
+    const targetFolderId = document.getElementById('lbCopyFolder').value;
+    if(!fileRec) return;
+
+    const newRec = {
+      ...fileRec,
+      id: uid(),
+      folderId: targetFolderId,
+      createdAt: Date.now()
+    };
+    
+    await dbPut('files', newRec);
+    await retainBlob(fileRec.blobId);
+    if(fileRec.thumbId) await retainBlob(fileRec.thumbId);
+
+    toast('Copied to folder');
+    renderFolderList();
+  }
+
+  function downloadLightboxFile(){
+    if(!currentActiveFileId) return;
+    const fileRec = imageCache[currentActiveFileId];
+    if(!fileRec || !fileRec.blob) return;
+
+    const a = document.createElement('a');
+    a.href = urlFor(fileRec.blob);
+    a.download = fileRec.name;
+    a.click();
+  }
+
+  // ---------- FILE UPLOAD & DUPLICATES HANDLING ----------
+  async function handleFiles(fileList){
+    const destFolder = (currentFolderId === ALL_ID) ? UNSORTED_ID : currentFolderId;
+    let filesToProcess = Array.from(fileList);
+
+    // Expand archives
+    let expandedFiles = [];
+    for (const f of filesToProcess) {
+      const ext = f.name.split('.').pop().toLowerCase();
+      if (ext === 'zip' || ext === 'rar') {
+        toast(`Unpacking ${f.name}…`);
+        const extracted = await processArchiveFile(f);
+        expandedFiles.push(...extracted);
+      } else {
+        expandedFiles.push(f);
+      }
+    }
+
+    if (!expandedFiles.length) return;
+
+    let applyAllChoice = null;
+    let addedCount = 0;
+
+    for (const file of expandedFiles) {
+      const existingInFolder = await dbGetAllByIndex('files', 'folderId', destFolder);
+      const dupe = existingInFolder.find(item => item.name === file.name && item.size === file.size);
+
+      let action = 'add';
+
+      if (dupe) {
+        if (applyAllChoice) {
+          action = applyAllChoice;
+        } else {
+          action = await promptDuplicateResolution(file.name);
+          const applyCheckbox = document.getElementById('dupeApplyAll');
+          if (applyCheckbox.checked) {
+            applyAllChoice = action;
+          }
+        }
+      }
+
+      if (action === 'skip') continue;
+
+      let targetName = file.name;
+      if (action === 'both' && dupe) {
+        const parts = file.name.split('.');
+        const ext = parts.length > 1 ? '.' + parts.pop() : '';
+        targetName = `${parts.join('.')}_copy_${uid().slice(0,4)}${ext}`;
+      }
+
+      if (action === 'replace' && dupe) {
+        await dbDelete('files', dupe.id);
+        await releaseBlob(dupe.blobId);
+        if(dupe.thumbId) await releaseBlob(dupe.thumbId);
+      }
+
+      const blobId = await saveBlob(file);
+      const cat = categorize(file);
+      const suggestedBadge = suggestBadge(targetName, []);
+
+      const fileRecord = {
+        id: uid(),
+        folderId: destFolder,
+        name: targetName,
+        size: file.size,
+        type: file.type,
+        category: cat,
+        badge: suggestedBadge || '',
+        tags: [],
+        blobId: blobId,
+        createdAt: Date.now()
+      };
+
+      await dbPut('files', fileRecord);
+      addedCount++;
+    }
+
+    toast(`Added ${addedCount} file${addedCount === 1 ? '' : 's'}`);
+    await selectFolder(currentFolderId);
+  }
+
+  function promptDuplicateResolution(filename){
+    return new Promise((resolve) => {
+      const modal = document.getElementById('dupeModalOverlay');
+      document.getElementById('dupeModalMsg').textContent = `The file "${filename}" already exists in this folder.`;
+      document.getElementById('dupeApplyAll').checked = false;
+
+      modal.classList.add('open');
+
+      dupeResolver = (choice) => {
+        modal.classList.remove('open');
+        resolve(choice);
+      };
+    });
+  }
+
+  // ---------- FOLDER MANAGEMENT ----------
+  async function createFolder(){
+    const input = document.getElementById('newFolderInput');
+    const name = input.value.trim();
+    if(!name) return;
+
+    const newFolder = {
+      id: uid(),
+      name: name,
+      createdAt: Date.now()
+    };
+
+    folders.push(newFolder);
+    await dbPut('folders', newFolder);
+    input.value = '';
+    renderFolderList();
+    await selectFolder(newFolder.id);
+    toast('Folder created');
+  }
+
+  async function renameFolder(id){
+    const folder = folders.find(f => f.id === id);
+    if(!folder) return;
+    const newName = prompt('Enter new folder name:', folder.name);
+    if(newName && newName.trim()){
+      folder.name = newName.trim();
+      await dbPut('folders', folder);
+      renderFolderList();
+      if(currentFolderId === id){
+        document.getElementById('currentFolderName').textContent = folder.name;
+      }
+      toast('Folder renamed');
+    }
+  }
+
+  async function deleteFolder(id){
+    if(id === UNSORTED_ID || id === ALL_ID) return;
+    if(confirm('Delete folder and move its files to Unsorted?')){
+      const items = await dbGetAllByIndex('files', 'folderId', id);
+      for(const item of items){
+        item.folderId = UNSORTED_ID;
+        await dbPut('files', item);
+      }
+      await dbDelete('folders', id);
+      folders = folders.filter(f => f.id !== id);
+      renderFolderList();
+      await selectFolder(UNSORTED_ID);
+      toast('Folder deleted');
+    }
+  }
+
+  // ---------- EVENT LISTENERS ----------
+  function setupEventListeners(){
+    document.getElementById('addPhotosBtn').onclick = () => document.getElementById('fileInput').click();
+    document.getElementById('fileInput').onchange = (e) => {
+      if(e.target.files.length) handleFiles(e.target.files);
+    };
+
+    const dropzone = document.getElementById('dropzone');
+    dropzone.ondragover = (e) => { e.preventDefault(); dropzone.classList.add('drag-over'); };
+    dropzone.ondragleave = () => dropzone.classList.remove('drag-over');
+    dropzone.ondrop = (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('drag-over');
+      if(e.dataTransfer.files.length) handleFiles(e.dataTransfer.files);
+    };
+
+    document.getElementById('newFolderBtn').onclick = createFolder;
+    document.getElementById('newFolderInput').onkeyup = (e) => { if(e.key === 'Enter') createFolder(); };
+
+    document.getElementById('searchInput').oninput = () => renderGrid(currentGridImages);
+
+    document.getElementById('lightboxClose').onclick = closeLightbox;
+    document.getElementById('lbSave').onclick = saveLightboxChanges;
+    document.getElementById('lbDelete').onclick = deleteLightboxFile;
+    document.getElementById('lbCopyBtn').onclick = copyFileToFolder;
+    document.getElementById('lbDownload').onclick = downloadLightboxFile;
+
+    document.getElementById('lbBadgePreset').onchange = (e) => {
+      const customInp = document.getElementById('lbBadgeCustom');
+      customInp.style.display = (e.target.value === '__custom') ? 'block' : 'none';
+    };
+
+    document.getElementById('dupeSkipBtn').onclick = () => dupeResolver && dupeResolver('skip');
+    document.getElementById('dupeBothBtn').onclick = () => dupeResolver && dupeResolver('both');
+    document.getElementById('dupeReplaceBtn').onclick = () => dupeResolver && dupeResolver('replace');
+  }
+
+  // Run on page load
+  window.addEventListener('DOMContentLoaded', init);
+})();
+</script>
+</body>
+</html>
