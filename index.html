@@ -492,7 +492,7 @@
         <input type="text" id="lbTags" placeholder="e.g. beach, family, 2025">
       </div>
       <div>
-        <label>Folder</label>
+        <label>Folder <span style="color:var(--text-dim); text-transform:none; letter-spacing:0; font-weight:400;">(change this + Save to move the file — no duplicate is made)</span></label>
         <select id="lbFolder"></select>
       </div>
       <div>
@@ -512,10 +512,11 @@
         <input type="text" id="lbBadgeCustom" placeholder="Paste any emoji" style="margin-top:6px; display:none;">
       </div>
       <div>
-        <label>Copy to another folder</label>
+        <label style="color:var(--amber);">⚠ Duplicate into another folder</label>
+        <div class="meta" style="margin-bottom:6px;">Creates a second, separate copy — use the Folder field above instead if you just want to move it.</div>
         <div class="copy-row">
           <select id="lbCopyFolder"></select>
-          <button class="btn small" id="lbCopyBtn">Copy</button>
+          <button class="btn small" id="lbCopyBtn">Duplicate</button>
         </div>
       </div>
       <div class="meta" id="lbMeta" style="font-family:'IBM Plex Mono',monospace; font-size:11px; color:var(--text-dim);"></div>
@@ -1176,10 +1177,29 @@
     const targetFolderId = document.getElementById('lbCopyFolder').value;
     if(!fileRec) return;
 
+    if(targetFolderId === fileRec.folderId){
+      toast('That\'s already this file\'s folder — nothing to duplicate.');
+      return;
+    }
+
+    // Guard against piling up repeat duplicates: if a copy of this exact
+    // file (same origin id, or same name) already lives in the target
+    // folder, don't silently make another one.
+    const originId = fileRec.duplicatedFrom || fileRec.id;
+    const existing = await dbGetAllByIndex('files', 'folderId', targetFolderId);
+    const alreadyThere = existing.some(f =>
+      f.duplicatedFrom === originId || f.id === originId || f.name === fileRec.name
+    );
+    if(alreadyThere){
+      toast('A copy of this file is already in that folder.');
+      return;
+    }
+
     const newRec = {
       ...fileRec,
       id: uid(),
       folderId: targetFolderId,
+      duplicatedFrom: originId,
       createdAt: Date.now()
     };
     
@@ -1187,7 +1207,7 @@
     await retainBlob(fileRec.blobId);
     if(fileRec.thumbId) await retainBlob(fileRec.thumbId);
 
-    toast('Copied to folder');
+    toast('Duplicated into folder');
     renderFolderList();
   }
 
